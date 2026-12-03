@@ -3,9 +3,9 @@
 # Lancement :  cp .env.example .env  (puis remplir)  &&  docker compose up -d
 #
 # Budget mémoire (mem_limit) – objectif < 11 Go au total, à mesurer avec `docker stats` :
-#   kafka 1g · kafdrop 384m · namenode 768m · datanode 768m · spark-master 1536m
+#   kafka 1g · kafdrop 384m · producer 192m · namenode 768m · datanode 768m · spark-master 1536m
 #   spark-worker 2g · postgres 384m · airflow-webserver 1g · airflow-scheduler 1g
-#   = ~8,8 Go. Reste ~2 Go pour : base NoSQL, tableau de bord, proxy, producteur, streaming.
+#   = ~9 Go. Reste ~2 Go pour : base NoSQL, tableau de bord, proxy, job de streaming.
 #
 # Sécurité : aucun port n'est publié sur Internet. Les interfaces d'administration sont
 # liées à 127.0.0.1 (accès local / tunnel SSH) ; en ligne, elles passent par le reverse proxy HTTPS (A3).
@@ -87,6 +87,48 @@ services:
       JVM_OPTS: -Xms64m -Xmx256m
     ports:
       - "127.0.0.1:9000:9000"
+
+  # ------------------------------------------------------------------ Ingestion (A4, A5, A6)
+  # Flux temps réel : capteurs simulés + prévisions Open-Meteo → topic Kafka (3 partitions).
+  producer:
+    build:
+      context: .
+      dockerfile: ingestion/Dockerfile
+    image: datapulse/ingestion:latest
+    container_name: producer
+    restart: unless-stopped
+    mem_limit: 192m
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-evenements}
+      KAFKA_PARTITIONS: ${KAFKA_PARTITIONS:-3}
+      EVENEMENTS_PAR_SECONDE: ${EVENEMENTS_PAR_SECONDE:-15}
+    depends_on:
+      - kafka
+
+  # Historique batch : téléchargement Open-Meteo puis dépôt dans HDFS bronze.
+  # Ne démarre pas avec `docker compose up -d` (profil "batch") ; lancé par Airflow ou à la main :
+  #   docker compose run --rm ingestion-batch
+  ingestion-batch:
+    image: datapulse/ingestion:latest
+    container_name: ingestion-batch
+    profiles: ["batch"]
+    restart: "no"
+    mem_limit: 256m
+    environment:
+      STAGING_DIR: /data/bronze
+      WEBHDFS_URL: http://namenode:9870
+    volumes:
+      - ingestion-staging:/data
+    command:
+      - sh
+      - -c
+      - python -m ingestion.openmeteo_archive && python -m ingestion.hdfs_bronze
+    depends_on:
+      producer:
+        condition: service_started   # garantit que l'image datapulse/ingestion est construite
+      namenode:
+        condition: service_healthy
 
   # ------------------------------------------------------------------ HDFS (A1)
   namenode:
@@ -268,3 +310,4 @@ volumes:
   hdfs-datanode:
   postgres-data:
   airflow-logs:
+  ingestion-staging:
