@@ -1,4 +1,4 @@
-# GRADING – Groupe <n> – Thème <T1..T4>
+# GRADING – Thème T2 (Climat et agriculture au Sénégal)
 
 ## Accès (identifiants : annexe confidentielle du rapport)
 

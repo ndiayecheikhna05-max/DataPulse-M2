@@ -1,4 +1,4 @@
-# DataPulse – Groupe <n> – Thème <Tx>
+# DataPulse – Thème T2 : Climat et agriculture au Sénégal
 
 Plateforme Big Data de bout en bout (batch + temps réel) – Projet Big Data, Master 2 Génie Logiciel, UASZ, 2025-2026.
 
@@ -7,9 +7,8 @@ Plateforme Big Data de bout en bout (batch + temps réel) – Projet Big Data, M
 | Membre | Rôle principal | Compte GitHub |
 |--------|----------------|---------------|
 | Cheikhna Omar Ndiaye | <à définir> | @AmzaOmar |
-| <membre 2> | | |
-| <membre 3> | | |
-| <membre 4> | | |
+| Mamadou Bocar Mballo | <à définir> | |
+| Fatou Kasse | <à définir> | |
 
 Responsable de l'intégration : <nom>
 
@@ -31,8 +30,8 @@ Source flux ──► Kafka ──► Spark Structured Streaming ──► Icebe
 ## Installation pas à pas
 
 ```bash
-git clone https://github.com/<compte>/datapulse-<groupe>.git
-cd datapulse-<groupe>
+git clone https://github.com/AmzaOmar/datapulse-M2.git
+cd datapulse-M2
 cp .env.example .env        # puis remplir les vrais identifiants (jamais commités)
 docker compose up -d
 ./verify.sh                 # ou : make verify
@@ -69,7 +68,10 @@ pytest tests/               # ou : make test
 
 | Source | Licence |
 |--------|---------|
-| <à compléter> | <à compléter> |
+| Open-Meteo Historical Weather API (réanalyse ERA5, depuis 1990) | CC BY 4.0 – « Weather data by Open-Meteo.com » |
+| ERA5 (Copernicus Climate Change Service, ECMWF) | Licence Copernicus – « Contains modified Copernicus Climate Change Service information » |
+| Open-Meteo Forecast API (prévisions toutes les 15 min) | CC BY 4.0 |
+| Capteurs agricoles simulés (générateur Python du groupe) | Données synthétiques produites par le groupe |
 
 ## Usage d'outils d'IA générative
 
