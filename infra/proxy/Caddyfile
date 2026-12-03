@@ -1,0 +1,61 @@
+# DataPulse – reverse proxy HTTPS : le SEUL point d'entrée depuis Internet (ports 80 et 443).
+#
+# Caddy obtient et renouvelle automatiquement le certificat Let's Encrypt pour {$DOMAIN}
+# (le nom de domaine doit pointer vers l'adresse IP publique du serveur).
+# Avec DOMAIN=localhost, Caddy utilise un certificat local : pratique pour tester.
+#
+# Comptes :
+#   - Airflow et le tableau de bord ont leur propre connexion (compte correcteur en lecture seule) ;
+#   - Kafdrop et l'interface Spark n'en ont pas : ils sont protégés ici par mot de passe
+#     (GRADER_USER / GRADER_PASSWORD_HASH, haché avec `caddy hash-password`, jamais en clair).
+
+{$DOMAIN} {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	# Page d'accueil → tableau de bord
+	redir / /dashboard/ 302
+
+	# Tableau de bord (choisi en C1 ; DASHBOARD_UPSTREAM = service:port, à servir sous /dashboard)
+	handle /dashboard* {
+		reverse_proxy {$DASHBOARD_UPSTREAM:dashboard:3000}
+	}
+
+	# Airflow (AIRFLOW_BASE_URL=https://<domaine>/airflow dans .env)
+	handle /airflow* {
+		reverse_proxy airflow-webserver:8080
+	}
+
+	# API REST (bonus C6)
+	handle /api* {
+		reverse_proxy {$API_UPSTREAM:api:8000}
+	}
+
+	# Kafdrop (déjà servi sous /kafka)
+	handle /kafka* {
+		basic_auth {
+			{$GRADER_USER} {$GRADER_PASSWORD_HASH}
+		}
+		reverse_proxy kafdrop:9000
+	}
+
+	# Interface Spark : /spark est retiré avant transmission (Spark sert à la racine,
+	# ses liens sont préfixés grâce à spark.ui.reverseProxyUrl=/spark)
+	handle_path /spark* {
+		basic_auth {
+			{$GRADER_USER} {$GRADER_PASSWORD_HASH}
+		}
+		reverse_proxy spark-master:8080
+	}
+
+	# Tout le reste (HDFS, PostgreSQL, Kafka…) n'est PAS exposé.
+	handle {
+		respond "Not found" 404
+	}
+}

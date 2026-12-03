@@ -36,13 +36,24 @@ def test_budget_memoire_total_sous_11_go():
     assert total < BUDGET_OCTETS, f"{total / 1024**3:.1f} Go >= 11 Go"
 
 
-def test_aucun_port_publie_sur_toutes_les_interfaces():
+def test_seul_le_proxy_est_expose_sur_internet():
+    """Un seul point d'entrée : le proxy, en 80/443. Tout le reste est lié à 127.0.0.1."""
     for nom, service in SERVICES.items():
         for port in service.get("ports", []):
-            assert str(port).startswith("127.0.0.1:"), (
-                f"{nom} publie {port} sur Internet : lier à 127.0.0.1 "
-                "et passer par le reverse proxy"
-            )
+            if nom == "proxy":
+                assert str(port) in {"80:80", "443:443"}, f"proxy publie {port}"
+            else:
+                assert str(port).startswith("127.0.0.1:"), (
+                    f"{nom} publie {port} sur Internet : lier à 127.0.0.1 "
+                    "et passer par le reverse proxy"
+                )
+
+
+def test_le_proxy_protege_les_interfaces_sans_authentification():
+    caddyfile = (RACINE / "infra" / "proxy" / "Caddyfile").read_text(encoding="utf-8")
+    for route in ("/kafka*", "/spark*"):
+        bloc = caddyfile.split(route, 1)[1].split("reverse_proxy", 1)[0]
+        assert "basic_auth" in bloc, f"{route} accessible sans mot de passe"
 
 
 def test_aucun_mot_de_passe_en_clair():

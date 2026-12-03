@@ -3,9 +3,12 @@
 # Lancement :  cp .env.example .env  (puis remplir)  &&  docker compose up -d
 #
 # Budget mémoire (mem_limit) – objectif < 11 Go au total, à mesurer avec `docker stats` :
-#   kafka 1g · kafdrop 384m · producer 192m · namenode 768m · datanode 768m · spark-master 1536m
-#   spark-worker 2g · postgres 384m · airflow-webserver 1g · airflow-scheduler 1g
-#   = ~9 Go. Reste ~2 Go pour : base NoSQL, tableau de bord, proxy, job de streaming.
+#   kafka 1g · kafdrop 384m · producer 192m · namenode 768m · datanode 768m · spark-master 1g
+#   spark-worker 2g · postgres 384m · airflow-webserver 1g · airflow-scheduler 1536m · proxy 128m
+#   = ~9 Go. Reste ~2 Go pour : base NoSQL, tableau de bord, job de streaming.
+#
+# Le code du dépôt est monté en lecture seule dans /opt/datapulse/<dossier> (spark, ingestion,
+# mapreduce, sql, serving) dans les conteneurs Spark et Airflow, avec PYTHONPATH=/opt/datapulse.
 #
 # Sécurité : aucun port n'est publié sur Internet. Les interfaces d'administration sont
 # liées à 127.0.0.1 (accès local / tunnel SSH) ; en ligne, elles passent par le reverse proxy HTTPS (A3).
@@ -20,16 +23,29 @@ x-hadoop: &hadoop
     - ./infra/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
     - ./infra/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
 
+x-code: &code
+  - ./spark:/opt/datapulse/spark:ro
+  - ./ingestion:/opt/datapulse/ingestion:ro
+  - ./mapreduce:/opt/datapulse/mapreduce:ro
+  - ./sql:/opt/datapulse/sql:ro
+  - ./serving:/opt/datapulse/serving:ro
+
 x-spark: &spark
   build: ./infra/spark
   image: datapulse/spark:3.5.3
   restart: unless-stopped
   environment:
     ICEBERG_DB_PASSWORD: ${ICEBERG_DB_PASSWORD:?à définir dans .env}
+    HASH_SALT: ${HASH_SALT:?à définir dans .env}
     SPARK_DAEMON_MEMORY: 256m
+    PYTHONPATH: /opt/datapulse
+  volumes: *code
 
 x-airflow: &airflow
-  image: apache/airflow:2.10.4-python3.11
+  build:
+    context: .
+    dockerfile: infra/airflow/Dockerfile
+  image: datapulse/airflow:2.10.4
   user: "${AIRFLOW_UID:-50000}:0"
   environment: &airflow-env
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
@@ -42,9 +58,21 @@ x-airflow: &airflow
     AIRFLOW__WEBSERVER__WORKERS: "2"            # profil léger (4 par défaut)
     AIRFLOW__WEBSERVER__BASE_URL: ${AIRFLOW_BASE_URL:-http://localhost:8082}
     AIRFLOW__WEBSERVER__ENABLE_PROXY_FIX: "true"
+    # Accès aux autres services pour les tâches des DAG (spark-submit, WebHDFS, ingestion)
+    ICEBERG_DB_PASSWORD: ${ICEBERG_DB_PASSWORD:?à définir dans .env}
+    HASH_SALT: ${HASH_SALT:?à définir dans .env}
+    WEBHDFS_URL: http://namenode:9870
+    STAGING_DIR: /opt/datapulse/data/bronze
+    KAFKA_BOOTSTRAP: kafka:9092
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - airflow-logs:/opt/airflow/logs
+    - airflow-staging:/opt/datapulse/data
+    - ./spark:/opt/datapulse/spark:ro
+    - ./ingestion:/opt/datapulse/ingestion:ro
+    - ./mapreduce:/opt/datapulse/mapreduce:ro
+    - ./sql:/opt/datapulse/sql:ro
+    - ./serving:/opt/datapulse/serving:ro
   depends_on:
     postgres:
       condition: service_healthy
@@ -85,8 +113,35 @@ services:
       KAFKA_BROKERCONNECT: kafka:9092
       SERVER_SERVLET_CONTEXTPATH: /kafka
       JVM_OPTS: -Xms64m -Xmx256m
+      # Interface en lecture seule : ni création ni suppression de topic
+      CMD_ARGS: --topic.deleteEnabled=false --topic.createEnabled=false
     ports:
       - "127.0.0.1:9000:9000"
+
+  # ------------------------------------------------------------------ Reverse proxy HTTPS (A3)
+  # Seul service publié sur Internet (80 → redirection, 443 → HTTPS).
+  proxy:
+    image: caddy:2.8-alpine
+    container_name: proxy
+    restart: unless-stopped
+    mem_limit: 128m
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+      GRADER_USER: ${GRADER_USER:-correcteur}
+      GRADER_PASSWORD_HASH: ${GRADER_PASSWORD_HASH:?à définir dans .env (caddy hash-password)}
+      DASHBOARD_UPSTREAM: ${DASHBOARD_UPSTREAM:-dashboard:3000}
+      API_UPSTREAM: ${API_UPSTREAM:-api:8000}
+    volumes:
+      - ./infra/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - airflow-webserver
+      - kafdrop
+      - spark-master
 
   # ------------------------------------------------------------------ Ingestion (A4, A5, A6)
   # Flux temps réel : capteurs simulés + prévisions Open-Meteo → topic Kafka (3 partitions).
@@ -145,6 +200,7 @@ services:
       - ./infra/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
       - ./infra/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
       - hdfs-namenode:/hadoop/dfs
+      - ./mapreduce:/opt/datapulse/mapreduce:ro   # Hadoop Streaming en mode local (B5)
     ports:
       - "127.0.0.1:9870:9870"      # interface web HDFS
     healthcheck:
@@ -176,13 +232,18 @@ services:
     mem_limit: 384m
     environment:
       HADOOP_HEAPSIZE_MAX: 256m
+    volumes:
+      - ./infra/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./infra/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - ./ingestion/localites.csv:/tmp/localites.csv:ro
     command:
       - bash
       - -c
       - |
         hdfs dfsadmin -safemode wait &&
-        hdfs dfs -mkdir -p /datalake/bronze /datalake/quarantine /warehouse /checkpoints &&
-        hdfs dfs -ls / && echo "HDFS prêt"
+        hdfs dfs -mkdir -p /datalake/bronze /datalake/silver /datalake/gold /datalake/ref /warehouse /checkpoints &&
+        hdfs dfs -put -f /tmp/localites.csv /datalake/ref/localites.csv &&
+        hdfs dfs -ls -R /datalake && echo "HDFS prêt"
     depends_on:
       namenode:
         condition: service_healthy
@@ -211,17 +272,21 @@ services:
       retries: 10
 
   # ------------------------------------------------------------------ Spark + Iceberg (A2)
-  # Le master sert aussi de poste de soumission des jobs PySpark (mode client) :
-  #   docker compose exec spark-master spark-submit /opt/datapulse/jobs/batch/<job>.py
+  # Les jobs sont lancés par Airflow (spark-submit depuis le scheduler) ou à la main :
+  #   docker compose exec spark-master /opt/spark/bin/spark-submit /opt/datapulse/spark/batch/<job>.py
   spark-master:
     <<: *spark
     container_name: spark-master
     hostname: spark-master
-    mem_limit: 1536m
+    mem_limit: 1g
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master"]
-    volumes:
-      - ./spark:/opt/datapulse/jobs:ro
-      - ./sql:/opt/datapulse/sql:ro
+    environment:
+      ICEBERG_DB_PASSWORD: ${ICEBERG_DB_PASSWORD:?à définir dans .env}
+      HASH_SALT: ${HASH_SALT:?à définir dans .env}
+      SPARK_DAEMON_MEMORY: 256m
+      PYTHONPATH: /opt/datapulse
+      # Interface Spark servie derrière le proxy sous /spark
+      SPARK_MASTER_OPTS: -Dspark.ui.reverseProxy=true -Dspark.ui.reverseProxyUrl=${SPARK_UI_PROXY_URL:-/spark}
     ports:
       - "127.0.0.1:8080:8080"      # interface web Spark
     depends_on:
@@ -243,11 +308,12 @@ services:
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
     environment:
       ICEBERG_DB_PASSWORD: ${ICEBERG_DB_PASSWORD:?à définir dans .env}
+      HASH_SALT: ${HASH_SALT:?à définir dans .env}
       SPARK_DAEMON_MEMORY: 256m
       SPARK_WORKER_MEMORY: 1536m
       SPARK_WORKER_CORES: "2"
-    volumes:
-      - ./spark:/opt/datapulse/jobs:ro
+      PYTHONPATH: /opt/datapulse
+      SPARK_WORKER_OPTS: -Dspark.ui.reverseProxy=true -Dspark.ui.reverseProxyUrl=${SPARK_UI_PROXY_URL:-/spark}
     depends_on:
       spark-master:
         condition: service_healthy
@@ -294,11 +360,14 @@ services:
       retries: 5
       start_period: 60s
 
+  # LocalExecutor : les tâches des DAG tournent ici, y compris les drivers Spark (mode client).
+  # hostname fixe : les executors Spark rappellent le driver par ce nom.
   airflow-scheduler:
     <<: *airflow
     container_name: airflow-scheduler
+    hostname: airflow-scheduler
     restart: unless-stopped
-    mem_limit: 1g
+    mem_limit: 1536m
     command: ["airflow", "scheduler"]
     depends_on:
       airflow-init:
@@ -311,3 +380,6 @@ volumes:
   postgres-data:
   airflow-logs:
   ingestion-staging:
+  airflow-staging:
+  caddy-data:
+  caddy-config:
