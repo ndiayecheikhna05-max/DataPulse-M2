@@ -179,7 +179,11 @@ def compute_normals_1990_2020(
     )
 
 
-def run_silver_to_gold(spark: SparkSession, localites_csv: str = "ingestion/localites.csv") -> None:
+DEFAULT_LOCALITES_PATH = "hdfs:///datalake/ref/localites.csv"
+
+
+def run_silver_to_gold(spark: SparkSession, localites_csv: str = DEFAULT_LOCALITES_PATH) -> None:
+    """Lit le référentiel depuis HDFS (ou file:///opt/datapulse/ingestion/localites.csv si monté)."""
     """Exécution cluster : alimente les dimensions, la table de faits et les indicateurs gold."""
     df_meteo = spark.table("lakehouse.silver.mesures_meteo")
     df_loc_csv = spark.read.option("header", "true").csv(localites_csv)
@@ -200,8 +204,12 @@ def run_silver_to_gold(spark: SparkSession, localites_csv: str = "ingestion/loca
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Job PySpark silver -> gold")
+    parser.add_argument("--localites", default=DEFAULT_LOCALITES_PATH, help="Chemin HDFS ou file:/// vers localites.csv")
+    args = parser.parse_args()
     spark_session = SparkSession.builder.appName("datapulse-silver-to-gold").getOrCreate()
     try:
-        run_silver_to_gold(spark_session)
+        run_silver_to_gold(spark_session, localites_csv=args.localites)
     finally:
         spark_session.stop()
