@@ -2,23 +2,31 @@
 
 ## Fichiers
 
+- `export_silver_csv.py` : exporte `lakehouse.silver.mesures_meteo` vers `/datalake/silver/mesures_meteo_csv` (CSV sans en-tête).
 - `mapper.py` / `reducer.py` : implémentation Hadoop Streaming (entrée CSV ou JSON sur `stdin`).
 - `spark_pluie_moyenne.py` : implémentation équivalente en PySpark DataFrame.
 - `benchmark.py` : exécute les deux versions sur un même jeu de données et vérifie l'égalité des résultats.
 
 ## Exécution
 
-### Hadoop Streaming (cluster)
+### 1. Export CSV depuis Spark (prérequis)
+```bash
+spark-submit /opt/datapulse/jobs/../mapreduce/export_silver_csv.py \
+  --output hdfs:///datalake/silver/mesures_meteo_csv
+```
+
+### 2. Hadoop Streaming en mode local (sans YARN, depuis le conteneur `namenode`)
 ```bash
 hadoop jar $HADOOP_HOME/share/hadoop/tools/lib/hadoop-streaming-*.jar \
+  -D mapreduce.framework.name=local \
   -files mapreduce/mapper.py,mapreduce/reducer.py \
   -mapper "python3 mapper.py" \
   -reducer "python3 reducer.py" \
-  -input /datalake/silver/mesures_meteo_csv \
-  -output /datalake/gold/mr_pluie_moyenne
+  -input hdfs:///datalake/silver/mesures_meteo_csv \
+  -output hdfs:///datalake/gold/mr_pluie_moyenne
 ```
 
-### Benchmark local (Python + PySpark)
+### 3. Benchmark local (Python + PySpark)
 ```bash
 PYTHONPATH=. python3 -m mapreduce.benchmark
 ```
