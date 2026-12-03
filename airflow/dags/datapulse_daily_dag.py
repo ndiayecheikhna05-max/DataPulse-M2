@@ -62,7 +62,7 @@ def build_dag():
         default_args=DEFAULT_ARGS,
         start_date=datetime(2026, 1, 1),
         schedule="@daily",
-        catchup=True,  # Permet le backfill d'une date passée via Airflow
+        catchup=False,  # Évite ~337 exécutions au démarrage ; backfill manuel : airflow dags backfill -s AAAA-MM-JJ -e AAAA-MM-JJ datapulse_daily_pipeline
         max_active_runs=1,
         tags=["datapulse", "batch", "qualite"],
     ) as dag:
