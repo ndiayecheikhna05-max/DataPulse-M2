@@ -1,0 +1,16 @@
+#!/bin/bash
+# DataPulse – spark-submit depuis Airflow.
+# 1. écrit la configuration Spark commune + le mot de passe du catalogue Iceberg (jamais dans Git) ;
+# 2. appelle le vrai spark-submit fourni par PySpark, en mode client vers spark://spark-master:7077.
+# Le driver tourne dans le conteneur Airflow : les executors le joignent via son nom d'hôte.
+set -euo pipefail
+
+mkdir -p "${SPARK_CONF_DIR:=/tmp/spark-conf}"
+cp /opt/datapulse-conf/spark-defaults.conf "$SPARK_CONF_DIR/spark-defaults.conf"
+printf 'spark.sql.catalog.lakehouse.jdbc.password %s\n' "${ICEBERG_DB_PASSWORD:?ICEBERG_DB_PASSWORD manquant}" \
+  >> "$SPARK_CONF_DIR/spark-defaults.conf"
+printf 'spark.driver.host %s\n' "$(hostname)" >> "$SPARK_CONF_DIR/spark-defaults.conf"
+
+SPARK_HOME="$(python -c 'import pyspark, os; print(os.path.dirname(pyspark.__file__))')"
+export SPARK_HOME
+exec "$SPARK_HOME/bin/spark-submit" "$@"
