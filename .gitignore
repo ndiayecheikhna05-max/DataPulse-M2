@@ -1,0 +1,30 @@
+# Secrets : ne JAMAIS committer (pénalité -2/20)
+.env
+*.pem
+*.key
+credentials*.json
+BigData_*_Identifiants.pdf
+
+# Données (trop volumineuses pour Git)
+data/
+*.parquet
+*.csv.gz
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Spark / Airflow
+spark-warehouse/
+metastore_db/
+derby.log
+checkpoints/
+airflow/logs/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
