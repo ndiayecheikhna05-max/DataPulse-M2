@@ -6,7 +6,7 @@ Plateforme Big Data de bout en bout (batch + temps réel) – Projet Big Data, M
 
 | Membre | Rôle principal | Compte GitHub |
 |--------|----------------|---------------|
-| Cheikhna Omar Ndiaye | <à définir> | @AmzaOmar |
+| Cheikhna Omar Ndiaye | <à définir> | @AmzaOmar, @ndiayecheikhna05-max |
 | Mamadou Bocar Mballo | <à définir> | |
 | Fatou Kasse | <à définir> | |
 
@@ -30,7 +30,7 @@ Source flux ──► Kafka ──► Spark Structured Streaming ──► Icebe
 ## Installation pas à pas
 
 ```bash
-git clone https://github.com/AmzaOmar/DataPulse-M2.git
+git clone https://github.com/ndiayecheikhna05-max/DataPulse-M2.git
 cd DataPulse-M2
 cp .env.example .env        # puis remplir les vrais identifiants (jamais commités)
 docker compose up -d
