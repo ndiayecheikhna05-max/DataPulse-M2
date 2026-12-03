@@ -37,6 +37,31 @@ docker compose up -d
 ./verify.sh                 # ou : make verify
 ```
 
+### Services et accès en local
+
+Les interfaces ne sont ouvertes que sur `127.0.0.1` (jamais sur Internet). Sur un serveur distant :
+`ssh -L 8080:localhost:8080 utilisateur@serveur`, puis ouvrir l'adresse dans le navigateur.
+
+| Service | Rôle | Adresse locale |
+|---------|------|----------------|
+| `namenode` / `datanode` | HDFS : stockage du datalake | http://localhost:9870 |
+| `spark-master` / `spark-worker` | Calcul Spark (batch + streaming) | http://localhost:8080 |
+| `airflow-webserver` / `airflow-scheduler` | Orchestration | http://localhost:8082 |
+| `kafka` / `kafdrop` | Flux temps réel / interface Kafka | http://localhost:9000/kafka |
+| `postgres` | Métadonnées Airflow + catalogue Iceberg | (interne) |
+| `hdfs-init`, `airflow-init` | Tâches d'initialisation (s'arrêtent seules) | – |
+
+**Catalogue Iceberg** : catalogue JDBC `lakehouse` stocké dans PostgreSQL (base `iceberg_catalog`),
+données et métadonnées des tables dans HDFS (`hdfs://namenode:8020/warehouse`). C'est le catalogue
+par défaut de Spark : `CREATE TABLE bronze.mesures (...)` crée directement une table Iceberg.
+
+Lancer un job Spark :
+
+```bash
+docker compose exec spark-master /opt/spark/bin/spark-submit /opt/datapulse/jobs/batch/<job>.py
+docker compose exec spark-master /opt/spark/bin/spark-sql -e "SHOW NAMESPACES"
+```
+
 ### Chargement des données
 
 <À compléter : comment déclencher l'ingestion initiale (DAG Airflow, commande…).>

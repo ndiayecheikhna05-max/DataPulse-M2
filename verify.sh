@@ -13,7 +13,7 @@ todo() { printf "  \033[33m[TODO]\033[0m %s\n" "$1"; }
 echo "=== DataPulse – vérification du $(date '+%Y-%m-%d %H:%M:%S') ==="
 
 echo "1. Services actifs"
-for svc in kafka kafdrop; do
+for svc in kafka kafdrop namenode datanode postgres spark-master spark-worker airflow-webserver airflow-scheduler; do
   if [ "$(docker inspect -f '{{.State.Running}}' "$svc" 2>/dev/null)" = "true" ]; then
     ok "$svc"
   else
