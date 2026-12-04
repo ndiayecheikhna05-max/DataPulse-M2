@@ -132,7 +132,7 @@ services:
       DOMAIN: ${DOMAIN:-localhost}
       GRADER_USER: ${GRADER_USER:-correcteur}
       GRADER_PASSWORD_HASH: ${GRADER_PASSWORD_HASH:?à définir dans .env (caddy hash-password)}
-      DASHBOARD_UPSTREAM: ${DASHBOARD_UPSTREAM:-dashboard:3000}
+      DASHBOARD_UPSTREAM: ${DASHBOARD_UPSTREAM:-metabase:3000}
       API_UPSTREAM: ${API_UPSTREAM:-api:8000}
     volumes:
       - ./infra/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
@@ -406,6 +406,8 @@ services:
     environment:
       JAVA_OPTS: "-Xmx768m"
       MB_DB_FILE: /metabase-data/metabase.db
+      # Servi derrière le proxy sous /dashboard
+      MB_SITE_URL: ${DASHBOARD_URL:-http://localhost:3000}
     volumes:
       - metabase-data:/metabase-data
     ports:
