@@ -49,6 +49,8 @@ Les interfaces ne sont ouvertes que sur `127.0.0.1` (jamais sur Internet). Sur u
 | `airflow-webserver` / `airflow-scheduler` | Orchestration | http://localhost:8082 |
 | `kafka` / `kafdrop` | Flux temps réel / interface Kafka | http://localhost:9000/kafka |
 | `postgres` | Métadonnées Airflow + catalogue Iceberg | (interne) |
+| `mongodb` | Base NoSQL : indicateurs servis au tableau de bord | (interne) |
+| `metabase` | Tableau de bord | http://localhost:3000 |
 | `proxy` | Reverse proxy HTTPS (Caddy), seul service exposé sur Internet | https://localhost |
 | `hdfs-init`, `airflow-init` | Tâches d'initialisation (s'arrêtent seules) | – |
 

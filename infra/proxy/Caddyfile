@@ -22,9 +22,10 @@
 	# Page d'accueil → tableau de bord
 	redir / /dashboard/ 302
 
-	# Tableau de bord (choisi en C1 ; DASHBOARD_UPSTREAM = service:port, à servir sous /dashboard)
-	handle /dashboard* {
-		reverse_proxy {$DASHBOARD_UPSTREAM:dashboard:3000}
+	# Tableau de bord Metabase (C1) : /dashboard est retiré avant transmission,
+	# Metabase construit ses liens à partir de MB_SITE_URL=https://<domaine>/dashboard
+	handle_path /dashboard* {
+		reverse_proxy {$DASHBOARD_UPSTREAM:metabase:3000}
 	}
 
 	# Airflow (AIRFLOW_BASE_URL=https://<domaine>/airflow dans .env)
