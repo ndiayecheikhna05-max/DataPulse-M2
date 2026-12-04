@@ -1,0 +1,159 @@
+{
+  "name": "DataPulse T2 - Climat et agriculture au Sénégal",
+  "description": "Comparaison temps réel vs normales historiques (depuis 1990) pour les 14 régions du Sénégal.",
+  "refresh_interval_seconds": 60,
+  "parameters": [
+    {
+      "id": "region",
+      "name": "Région",
+      "slug": "region",
+      "type": "string/="
+    }
+  ],
+  "dashcards": [
+    {
+      "id": 1,
+      "row": 0,
+      "col": 0,
+      "size_x": 6,
+      "size_y": 4,
+      "card": {
+        "name": "1. Température moyenne temps réel (°C) par région",
+        "display": "bar",
+        "dataset_query": {
+          "type": "native",
+          "native": {
+            "collection": "resume_regions",
+            "query": "[{\"$project\": {\"region\": 1, \"temp_moyenne_c\": 1}}, {\"$sort\": {\"temp_moyenne_c\": -1}}]"
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "row": 0,
+      "col": 6,
+      "size_x": 6,
+      "size_y": 4,
+      "card": {
+        "name": "2. Température maximale temps réel (°C) par région",
+        "display": "row",
+        "dataset_query": {
+          "type": "native",
+          "native": {
+            "collection": "resume_regions",
+            "query": "[{\"$project\": {\"region\": 1, \"temp_max_c\": 1}}, {\"$sort\": {\"temp_max_c\": -1}}]"
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "row": 4,
+      "col": 0,
+      "size_x": 6,
+      "size_y": 4,
+      "card": {
+        "name": "3. Humidité du sol moyenne (m3/m3) par région",
+        "display": "bar",
+        "dataset_query": {
+          "type": "native",
+          "native": {
+            "collection": "resume_regions",
+            "query": "[{\"$project\": {\"region\": 1, \"humidite_sol_moyenne\": 1}}, {\"$sort\": {\"humidite_sol_moyenne\": 1}}]"
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "row": 4,
+      "col": 6,
+      "size_x": 6,
+      "size_y": 4,
+      "card": {
+        "name": "4. Précipitations cumulées sur la fenêtre (mm)",
+        "display": "bar",
+        "dataset_query": {
+          "type": "native",
+          "native": {
+            "collection": "indicateurs_temps_reel",
+            "query": "[{\"$sort\": {\"window_start\": -1}}, {\"$limit\": 140}, {\"$group\": {\"_id\": \"$region\", \"precipitation_totale_mm\": {\"$sum\": \"$precipitation_totale_mm\"}}}]"
+          }
+        }
+      }
+    },
+    {
+      "id": 5,
+      "row": 8,
+      "col": 0,
+      "size_x": 6,
+      "size_y": 4,
+      "card": {
+        "name": "5. Activité capteurs (événements reçus par fenêtre)",
+        "display": "line",
+        "dataset_query": {
+          "type": "native",
+          "native": {
+            "collection": "indicateurs_temps_reel",
+            "query": "[{\"$group\": {\"_id\": \"$window_start\", \"nb_evenements\": {\"$sum\": \"$nb_evenements\"}}}, {\"$sort\": {\"_id\": 1}}]"
+          }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "row": 8,
+      "col": 6,
+      "size_x": 6,
+      "size_y": 4,
+      "card": {
+        "name": "6. Alertes sécheresse actives (humidité sol < 0.12)",
+        "display": "scalar",
+        "dataset_query": {
+          "type": "native",
+          "native": {
+            "collection": "resume_regions",
+            "query": "[{\"$group\": {\"_id\": null, \"total_alertes\": {\"$sum\": \"$nb_alertes_secheresse\"}}}]"
+          }
+        }
+      }
+    },
+    {
+      "id": 7,
+      "row": 12,
+      "col": 0,
+      "size_x": 6,
+      "size_y": 5,
+      "card": {
+        "name": "7. Écart température temps réel vs normale 1990 (°C)",
+        "display": "table",
+        "dataset_query": {
+          "type": "native",
+          "native": {
+            "collection": "resume_regions",
+            "query": "[{\"$project\": {\"region\": 1, \"temp_moyenne_c\": 1, \"temp_hist_moyenne_c\": 1, \"ecart_temp_historique_c\": 1}}, {\"$sort\": {\"ecart_temp_historique_c\": -1}}]"
+          }
+        }
+      }
+    },
+    {
+      "id": 8,
+      "row": 12,
+      "col": 6,
+      "size_x": 6,
+      "size_y": 5,
+      "card": {
+        "name": "8. Anomalie humidité du sol vs normale 1990 & tendance batch",
+        "display": "table",
+        "dataset_query": {
+          "type": "native",
+          "native": {
+            "collection": "indicateurs_batch",
+            "query": "[{\"$sort\": {\"date_ref\": -1}}, {\"$limit\": 140}, {\"$project\": {\"region\": 1, \"date_ref\": 1, \"temp_moyenne_c\": 1, \"precipitation_totale_mm\": 1, \"humidite_sol_moyenne\": 1}}]"
+          }
+        }
+      }
+    }
+  ]
+}
