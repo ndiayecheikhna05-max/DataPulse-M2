@@ -21,7 +21,8 @@ from spark.streaming.transforms import (
 
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "kafka:9092")
 KAFKA_TOPIC = os.getenv("KAFKA_TOPIC", "evenements")
-HASH_SALT = os.getenv("HASH_SALT", "datapulse-default-salt")
+# Sel de pseudonymisation : lu dans .env, jamais écrit dans le code (vérifié au démarrage).
+HASH_SALT = os.getenv("HASH_SALT", "")
 CHECKPOINT_BASE = os.getenv("STREAMING_CHECKPOINT_DIR", "hdfs://namenode:8020/checkpoints/streaming")
 TRIGGER_INTERVAL = os.getenv("STREAMING_TRIGGER", "30 seconds")
 
@@ -135,9 +136,40 @@ def upsert_gold_batch(batch_df: DataFrame, _batch_id: int) -> None:
         WHEN MATCHED THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
     """)
+    push_to_mongo(batch_df)
+
+
+def push_to_mongo(batch_df: DataFrame) -> None:
+    """C4 – Envoie les indicateurs du micro-batch dans MongoDB (fraîcheur < 5 min pour le tableau de bord).
+
+    Le volume est faible (régions × fenêtres) : collect() côté driver puis upsert idempotent.
+    Une panne de MongoDB ne doit pas arrêter le streaming : l'erreur est journalisée.
+    """
+    if not os.getenv("MONGO_ROOT_PASSWORD"):
+        return
+    try:
+        from serving.load_mongo import (
+            build_realtime_doc,
+            build_region_summary_docs,
+            get_mongo_client,
+            upsert_documents,
+        )
+
+        docs = [build_realtime_doc(r.asDict(recursive=True)) for r in batch_df.collect()]
+        client = get_mongo_client()
+        try:
+            db = client[os.getenv("MONGO_DB", "datapulse")]
+            upsert_documents(db["indicateurs_temps_reel"], docs)
+            upsert_documents(db["resume_regions"], build_region_summary_docs(docs))
+        finally:
+            client.close()
+    except Exception as exc:  # noqa: BLE001 – le streaming continue même si MongoDB est indisponible
+        print(f"[streaming] envoi MongoDB impossible : {exc}")
 
 
 def main() -> None:
+    if not HASH_SALT.strip():
+        raise SystemExit("HASH_SALT absent : le définir dans .env avant de lancer le streaming.")
     spark = SparkSession.builder.appName("datapulse-streaming-c2").getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     ensure_tables(spark)
