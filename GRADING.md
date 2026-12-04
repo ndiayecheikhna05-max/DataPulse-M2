@@ -18,22 +18,28 @@
 
 ## Requêtes de vérification (résultat attendu)
 
-1. `SHOW TABLES IN gold;` -> fait_xxx, dim_temps, dim_...
-2. `SELECT COUNT(*) FROM gold.fait_xxx;` -> ~N lignes
-3. `SELECT * FROM gold.fait_xxx.snapshots;` -> >= 2 instantanés
-4. `SELECT COUNT(*) FROM gold.fait_xxx VERSION AS OF <id>;` -> time travel
-5. Requête NoSQL : `<commande>` -> données de moins de 5 min
+À lancer avec `docker compose exec spark-master /opt/spark/bin/spark-sql -e "<requête>"` :
+
+1. `SHOW TABLES IN gold;` -> dim_temps, dim_localite, dim_variable, fait_mesure_meteo, indicateurs_…
+2. `SELECT COUNT(*) FROM gold.fait_mesure_meteo;` -> plus de 5 millions de lignes
+3. `SELECT snapshot_id, committed_at FROM gold.fait_mesure_meteo.snapshots;` -> au moins 2 instantanés
+4. `SELECT COUNT(*) FROM gold.fait_mesure_meteo VERSION AS OF <snapshot_id>;` -> time travel
+5. `SELECT motif_rejet, COUNT(*) FROM silver.quarantaine GROUP BY motif_rejet;` -> lignes rejetées et motif
+6. Requête NoSQL : `<commande>` -> données de moins de 5 min (partie C)
 
 ## Où trouver chaque exigence
 
 | Exigence | Fichier(s) |
 |----------|------------|
-| Étape 1 – Ingestion batch | `airflow/dags/...`, `ingestion/...` |
+| Socle Docker, profil léger | `docker-compose.yml`, `infra/`, `tests/test_infra.py` |
+| Accès HTTPS unique | `infra/proxy/Caddyfile`, service `proxy` |
+| Étape 1 – Ingestion batch | `ingestion/openmeteo_archive.py`, `ingestion/hdfs_bronze.py` |
 | Étape 2 – Ingestion temps réel | `ingestion/producer.py` |
-| Étape 3 – Lakehouse Iceberg | `sql/...` |
-| Étape 4 – Traitements batch | `spark/batch/...`, `mapreduce/...` |
-| Étape 5 – Temps réel | `spark/streaming/...` |
-| Étape 6 – Restitution | `serving/...` |
-| Étape 7 – Orchestration | `airflow/dags/...` |
-| Étape 8 – Visualisation | `dashboard/...` |
-| Étape 9 – Vérification | `verify.sh`, `tests/...` |
+| Étape 3 – Lakehouse Iceberg | `sql/01_ddl_iceberg.sql`, `infra/spark/spark-defaults.conf` |
+| Étape 4 – Traitements batch | `spark/batch/`, `mapreduce/`, `sql/02_analytics_gold.sql` |
+| Time travel / évolution de schéma | `sql/03_iceberg_time_travel.sql`, `sql/04_iceberg_schema_evolution.sql` |
+| Étape 5 – Temps réel | `spark/streaming/` |
+| Étape 6 – Restitution | `serving/` |
+| Étape 7 – Orchestration | `airflow/dags/datapulse_daily_dag.py`, `infra/airflow/` |
+| Étape 8 – Visualisation | `dashboard/` |
+| Étape 9 – Vérification | `verify.sh`, `tests/` |
