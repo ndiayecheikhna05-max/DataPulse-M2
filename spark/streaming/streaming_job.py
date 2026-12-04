@@ -9,9 +9,12 @@ import os
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
+from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType
 
 from spark.streaming.transforms import (
+    compute_historical_baselines,
     compute_windowed_indicators,
+    enrich_with_historical_indicators,
     parse_kafka_events,
     validate_and_pseudonymize,
 )
@@ -81,10 +84,30 @@ def ensure_tables(spark: SparkSession) -> None:
             precipitation_totale_mm DOUBLE,
             nb_evenements BIGINT,
             nb_alertes_secheresse BIGINT,
+            temp_hist_moyenne_c DOUBLE,
+            humidite_sol_hist_moyenne DOUBLE,
+            ecart_temp_historique_c DOUBLE,
+            ecart_humidite_sol_historique DOUBLE,
+            statut_anomalie_climatique STRING,
             computed_at TIMESTAMP
         ) USING iceberg
         PARTITIONED BY (days(window_start))
     """)
+
+
+def load_historical_baselines(spark: SparkSession) -> DataFrame:
+    """Charge les normales historiques depuis silver.mesures_meteo (ou DataFrame vide si absente)."""
+    empty_schema = StructType([
+        StructField("region", StringType(), True),
+        StructField("mois", IntegerType(), True),
+        StructField("heure", IntegerType(), True),
+        StructField("temp_hist_moyenne_c", DoubleType(), True),
+        StructField("humidite_sol_hist_moyenne", DoubleType(), True),
+    ])
+    if spark.catalog.tableExists("lakehouse.silver.mesures_meteo"):
+        hist_df = spark.table("lakehouse.silver.mesures_meteo")
+        return compute_historical_baselines(hist_df)
+    return spark.createDataFrame([], empty_schema)
 
 
 def write_silver_batch(batch_df: DataFrame, _batch_id: int) -> None:
@@ -137,11 +160,13 @@ def main() -> None:
         .start()
     )
 
+    baselines_df = load_historical_baselines(spark)
     valid_for_gold, _ = validate_and_pseudonymize(parsed_stream, HASH_SALT)
     indicators_stream = compute_windowed_indicators(valid_for_gold)
+    enriched_stream = enrich_with_historical_indicators(indicators_stream, baselines_df)
 
     gold_query = (
-        indicators_stream.writeStream.outputMode("update")
+        enriched_stream.writeStream.outputMode("update")
         .foreachBatch(upsert_gold_batch)
         .option("checkpointLocation", f"{CHECKPOINT_BASE}/gold_indicateurs")
         .trigger(processingTime=TRIGGER_INTERVAL)

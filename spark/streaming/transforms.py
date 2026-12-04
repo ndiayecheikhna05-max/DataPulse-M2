@@ -102,3 +102,54 @@ def compute_windowed_indicators(
             F.current_timestamp().alias("computed_at"),
         )
     )
+
+
+def compute_historical_baselines(hist_df: DataFrame) -> DataFrame:
+    """C3 – Calcule les normales climatiques historiques par (region, mois, heure) depuis 1990."""
+    return (
+        hist_df.withColumn("mois", F.month("ts_event"))
+        .withColumn("heure", F.hour("ts_event"))
+        .groupBy("region", "mois", "heure")
+        .agg(
+            F.round(F.avg("temperature_c"), 2).alias("temp_hist_moyenne_c"),
+            F.round(F.avg("humidite_sol_m3m3"), 3).alias("humidite_sol_hist_moyenne"),
+        )
+    )
+
+
+def enrich_with_historical_indicators(
+    stream_indicators_df: DataFrame,
+    baselines_df: DataFrame,
+) -> DataFrame:
+    """C3 – Croise les indicateurs temps réel avec les normales historiques (flux x historique).
+
+    Produit 2 indicateurs croisés :
+      1. `ecart_temp_historique_c` : écart de température temps réel vs moyenne historique même mois/heure.
+      2. `ecart_humidite_sol_historique` : anomalie d'humidité du sol vs moyenne historique même mois/heure,
+         accompagnée d'un `statut_anomalie_climatique`.
+    """
+    avec_cles = stream_indicators_df.withColumn("mois", F.month("window_start")).withColumn(
+        "heure", F.hour("window_start")
+    )
+    joint = avec_cles.join(
+        F.broadcast(baselines_df),
+        on=["region", "mois", "heure"],
+        how="left",
+    )
+    ecart_temp = F.round(F.col("temp_moyenne_c") - F.col("temp_hist_moyenne_c"), 2)
+    ecart_sol = F.round(F.col("humidite_sol_moyenne") - F.col("humidite_sol_hist_moyenne"), 3)
+
+    statut = (
+        F.when(ecart_temp.isNull() & ecart_sol.isNull(), F.lit("reference_indisponible"))
+        .when((ecart_temp >= 2.0) & (ecart_sol <= -0.05), F.lit("canicule_secheresse"))
+        .when(ecart_temp >= 2.0, F.lit("exces_thermique"))
+        .when(ecart_sol <= -0.05, F.lit("deficit_hydrique"))
+        .otherwise(F.lit("normal"))
+    )
+
+    return (
+        joint.withColumn("ecart_temp_historique_c", ecart_temp)
+        .withColumn("ecart_humidite_sol_historique", ecart_sol)
+        .withColumn("statut_anomalie_climatique", statut)
+        .drop("mois", "heure")
+    )

@@ -3,9 +3,12 @@ import json
 import pytest
 
 pytest.importorskip("pyspark")
+from pyspark.sql import functions as F
 
 from spark.streaming.transforms import (
+    compute_historical_baselines,
     compute_windowed_indicators,
+    enrich_with_historical_indicators,
     parse_kafka_events,
     validate_and_pseudonymize,
 )
@@ -130,3 +133,48 @@ def test_compute_windowed_indicators_calcule_les_metriques_par_region(spark):
     assert row.precipitation_totale_mm == 3.5
     assert row.nb_evenements == 2
     assert row.nb_alertes_secheresse == 1
+
+
+def test_indicateurs_croises_flux_x_historique(spark):
+    hist_rows = [
+        ("Ziguinchor", "2020-12-04 15:00:00", 30.0, 0.25),
+        ("Ziguinchor", "2021-12-04 15:00:00", 30.0, 0.25),
+    ]
+    hist_df = (
+        spark.createDataFrame(hist_rows, ["region", "ts_str", "temperature_c", "humidite_sol_m3m3"])
+        .withColumn("ts_event", F.to_timestamp("ts_str"))
+        .drop("ts_str")
+    )
+    baselines = compute_historical_baselines(hist_df)
+
+    stream_events = [
+        {
+            "event_id": "e1",
+            "type": "capteur",
+            "source": "capteur_simule",
+            "ts_event": "2026-12-04T15:05:00.000Z",
+            "ts_emission": None,
+            "region": "Ziguinchor",
+            "localite_code": "ziguinchor",
+            "parcelle_id": "PARC-0020",
+            "agriculteur_id": "AGR-00020",
+            "culture": "riz",
+            "temperature_c": 34.0,
+            "humidite_air_pct": 55.0,
+            "humidite_sol_m3m3": 0.15,
+            "precipitation_mm": 0.0,
+            "vent_kmh": 10.0,
+        }
+    ]
+    raw_df = spark.createDataFrame([(json.dumps(e),) for e in stream_events], ["value"])
+    valid, _ = validate_and_pseudonymize(parse_kafka_events(raw_df), salt="test-salt")
+    ind = compute_windowed_indicators(valid)
+    enriched = enrich_with_historical_indicators(ind, baselines).collect()
+
+    assert len(enriched) == 1
+    row = enriched[0]
+    assert row.temp_hist_moyenne_c == 30.0
+    assert row.ecart_temp_historique_c == 4.0
+    assert row.humidite_sol_hist_moyenne == 0.25
+    assert row.ecart_humidite_sol_historique == -0.1
+    assert row.statut_anomalie_climatique == "canicule_secheresse"
