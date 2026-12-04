@@ -6,11 +6,11 @@ Plateforme Big Data de bout en bout (batch + temps réel) – Projet Big Data, M
 
 | Membre | Rôle principal | Compte GitHub |
 |--------|----------------|---------------|
-| Cheikhna Omar Ndiaye | <à définir> | @AmzaOmar, @ndiayecheikhna05-max |
-| Mamadou Bocar Mballo | <à définir> | |
-| Fatou Kasse | <à définir> | |
+| Cheikhna Omar Ndiaye | Partie A : infrastructure Docker, ingestion batch et temps réel, proxy HTTPS, vérification | @AmzaOmar, @ndiayecheikhna05-max |
+| Mamadou Bocar Mballo | Partie B : lakehouse Iceberg, traitements Spark batch, MapReduce, orchestration Airflow, qualité | @writemanSN |
+| Fatou Kasse | Partie C : streaming Spark, indicateurs croisés, MongoDB, tableau de bord Metabase, API | @Fatoukasse |
 
-Responsable de l'intégration : <nom>
+Responsable de l'intégration : Cheikhna Omar Ndiaye
 
 ## Architecture (résumé)
 
@@ -49,6 +49,8 @@ Les interfaces ne sont ouvertes que sur `127.0.0.1` (jamais sur Internet). Sur u
 | `airflow-webserver` / `airflow-scheduler` | Orchestration | http://localhost:8082 |
 | `kafka` / `kafdrop` | Flux temps réel / interface Kafka | http://localhost:9000/kafka |
 | `postgres` | Métadonnées Airflow + catalogue Iceberg | (interne) |
+| `mongodb` | Base NoSQL : indicateurs servis au tableau de bord | (interne) |
+| `metabase` | Tableau de bord | http://localhost:3000 |
 | `proxy` | Reverse proxy HTTPS (Caddy), seul service exposé sur Internet | https://localhost |
 | `hdfs-init`, `airflow-init` | Tâches d'initialisation (s'arrêtent seules) | – |
 
