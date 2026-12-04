@@ -1,3 +1,7 @@
+import pytest
+
+pytest.importorskip("pyspark")  # sauté seulement sur une machine sans pyspark (la CI l'installe)
+
 from spark.batch.transformations import deduplicate, pseudonymize, split_valid_rejected
 
 

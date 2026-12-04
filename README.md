@@ -6,7 +6,7 @@ Plateforme Big Data de bout en bout (batch + temps réel) – Projet Big Data, M
 
 | Membre | Rôle principal | Compte GitHub |
 |--------|----------------|---------------|
-| Cheikhna Omar Ndiaye | <à définir> | @AmzaOmar |
+| Cheikhna Omar Ndiaye | <à définir> | @AmzaOmar, @ndiayecheikhna05-max |
 | Mamadou Bocar Mballo | <à définir> | |
 | Fatou Kasse | <à définir> | |
 
@@ -30,16 +30,87 @@ Source flux ──► Kafka ──► Spark Structured Streaming ──► Icebe
 ## Installation pas à pas
 
 ```bash
-git clone https://github.com/AmzaOmar/datapulse-M2.git
-cd datapulse-M2
+git clone https://github.com/ndiayecheikhna05-max/DataPulse-M2.git
+cd DataPulse-M2
 cp .env.example .env        # puis remplir les vrais identifiants (jamais commités)
 docker compose up -d
 ./verify.sh                 # ou : make verify
 ```
 
+### Services et accès en local
+
+Les interfaces ne sont ouvertes que sur `127.0.0.1` (jamais sur Internet). Sur un serveur distant :
+`ssh -L 8080:localhost:8080 utilisateur@serveur`, puis ouvrir l'adresse dans le navigateur.
+
+| Service | Rôle | Adresse locale |
+|---------|------|----------------|
+| `namenode` / `datanode` | HDFS : stockage du datalake | http://localhost:9870 |
+| `spark-master` / `spark-worker` | Calcul Spark (batch + streaming) | http://localhost:8080 |
+| `airflow-webserver` / `airflow-scheduler` | Orchestration | http://localhost:8082 |
+| `kafka` / `kafdrop` | Flux temps réel / interface Kafka | http://localhost:9000/kafka |
+| `postgres` | Métadonnées Airflow + catalogue Iceberg | (interne) |
+| `proxy` | Reverse proxy HTTPS (Caddy), seul service exposé sur Internet | https://localhost |
+| `hdfs-init`, `airflow-init` | Tâches d'initialisation (s'arrêtent seules) | – |
+
+**Catalogue Iceberg** : catalogue JDBC `lakehouse` stocké dans PostgreSQL (base `iceberg_catalog`),
+données et métadonnées des tables dans HDFS (`hdfs://namenode:8020/warehouse`). C'est le catalogue
+par défaut de Spark : `CREATE TABLE bronze.mesures (...)` crée directement une table Iceberg.
+
+Le code du dépôt est monté en lecture seule dans `/opt/datapulse/<dossier>` (spark, ingestion,
+mapreduce, sql, serving). En fonctionnement normal, c'est **Airflow** qui lance les jobs : son image
+(`infra/airflow/Dockerfile`) contient le client Spark, et les tâches du DAG appellent simplement
+`spark-submit` (le driver tourne dans `airflow-scheduler`, les calculs sur `spark-worker`).
+
+Lancer un job à la main :
+
+```bash
+docker compose exec airflow-scheduler spark-submit /opt/datapulse/spark/batch/bronze_to_silver.py
+docker compose exec spark-master /opt/spark/bin/spark-sql -e "SHOW NAMESPACES"
+```
+
 ### Chargement des données
 
-<À compléter : comment déclencher l'ingestion initiale (DAG Airflow, commande…).>
+**Historique (batch)** – 46 chefs-lieux de département × heures depuis 1990 (~14,5 M lignes) :
+
+```bash
+docker compose run --rm ingestion-batch     # télécharge (Open-Meteo) puis dépose dans HDFS bronze
+```
+
+Le quota gratuit d'Open-Meteo ne permet pas de tout télécharger en un jour : le script s'arrête
+quand le quota est atteint et reprend là où il s'était arrêté au lancement suivant (le DAG
+Airflow le relance chaque jour). Les fichiers arrivent dans
+`/datalake/bronze/openmeteo_archive/annee=AAAA/<localite>.json`.
+
+**Flux temps réel** – le service `producer` démarre avec la plateforme et publie en continu
+(15 événements/s par défaut) dans le topic `evenements` (3 partitions, clé = région).
+
+### Mise en ligne (HTTPS)
+
+Un seul point d'entrée : le service `proxy` (Caddy), ports 80 et 443. Caddy obtient et renouvelle
+seul le certificat Let's Encrypt. Tout le reste (HDFS, PostgreSQL, Kafka…) reste interne.
+
+1. Faire pointer un nom de domaine vers l'IP publique du serveur (ex. gratuit : DuckDNS).
+2. Ouvrir uniquement les ports 22, 80 et 443 dans le pare-feu du serveur.
+3. Dans `.env` : `DOMAIN=<domaine>`, `AIRFLOW_BASE_URL=https://<domaine>/airflow`, et le hash du
+   mot de passe correcteur (commande indiquée dans `.env.example`).
+4. `docker compose up -d`, puis ouvrir `https://<domaine>`.
+
+| Adresse | Service | Connexion |
+|---------|---------|-----------|
+| `/dashboard` | Tableau de bord | compte correcteur du tableau de bord |
+| `/airflow` | Airflow | compte correcteur (rôle Viewer, lecture seule) |
+| `/kafka` | Kafdrop (lecture seule) | mot de passe du proxy |
+| `/spark` | Interface Spark (arrêt des jobs désactivé) | mot de passe du proxy |
+| `/api` | API REST (bonus) | – |
+
+Pour tester en local : `DOMAIN=localhost` (certificat auto-signé, accepter l'avertissement).
+
+## Vérification
+
+`./verify.sh` (ou `make verify`) affiche en moins de 2 minutes : services actifs, mémoire totale,
+dernier message Kafka et débit, nombre de lignes par zone (bronze / silver / gold), dernier run
+Airflow et fraîcheur de la restitution. Il renvoie le code 0 si tout est OK, 1 sinon.
+Les services ajoutés par la partie C se vérifient avec `EXTRA_SERVICES="<service> ..." ./verify.sh`.
 
 ## Tests
 
