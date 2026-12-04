@@ -6,11 +6,11 @@ Plateforme Big Data de bout en bout (batch + temps réel) – Projet Big Data, M
 
 | Membre | Rôle principal | Compte GitHub |
 |--------|----------------|---------------|
-| Cheikhna Omar Ndiaye | <à définir> | @AmzaOmar, @ndiayecheikhna05-max |
-| Mamadou Bocar Mballo | <à définir> | |
-| Fatou Kasse | <à définir> | |
+| Cheikhna Omar Ndiaye | Partie A : infrastructure Docker, ingestion batch et temps réel, proxy HTTPS, vérification | @AmzaOmar, @ndiayecheikhna05-max |
+| Mamadou Bocar Mballo | Partie B : lakehouse Iceberg, traitements Spark batch, MapReduce, orchestration Airflow, qualité | @writemanSN |
+| Fatou Kasse | Partie C : streaming Spark, indicateurs croisés, MongoDB, tableau de bord Metabase, API | @Fatoukasse |
 
-Responsable de l'intégration : <nom>
+Responsable de l'intégration : Cheikhna Omar Ndiaye
 
 ## Architecture (résumé)
 

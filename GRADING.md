@@ -25,7 +25,7 @@
 3. `SELECT snapshot_id, committed_at FROM gold.fait_mesure_meteo.snapshots;` -> au moins 2 instantanés
 4. `SELECT COUNT(*) FROM gold.fait_mesure_meteo VERSION AS OF <snapshot_id>;` -> time travel
 5. `SELECT motif_rejet, COUNT(*) FROM silver.quarantaine GROUP BY motif_rejet;` -> lignes rejetées et motif
-6. Requête NoSQL : `<commande>` -> données de moins de 5 min (partie C)
+6. Requête NoSQL (MongoDB) : `docker compose exec mongodb mongosh -u admin -p --authenticationDatabase admin datapulse --eval 'db.indicateurs_temps_reel.find().sort({computed_at: -1}).limit(1)'` -> dernier indicateur de moins de 5 min (ou `serving/fraicheur.sh`, qui affiche son âge en secondes)
 
 ## Où trouver chaque exigence
 
