@@ -1,0 +1,306 @@
+"""B2 – Job PySpark bronze -> silver : chargement HDFS, typage, dédoublonnage,
+pseudonymisation (loi 2008-12), MERGE idempotent et quarantaine des rejets.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.types import ArrayType, DoubleType, StringType, StructField, StructType, TimestampType
+
+from spark.batch.transformations import deduplicate, pseudonymize, split_valid_rejected
+
+REQUIRED_METEO_COLS = ["ts_event", "region", "localite_code", "temperature_c"]
+REQUIRED_CAPTEUR_COLS = [
+    "event_id",
+    "ts_event",
+    "region",
+    "localite_code",
+    "parcelle_id",
+    "agriculteur_id",
+    "temperature_c",
+]
+
+OPENMETEO_RAW_SCHEMA = StructType([
+    StructField(
+        "hourly",
+        StructType([
+            StructField("time", ArrayType(StringType()), True),
+            StructField("temperature_2m", ArrayType(DoubleType()), True),
+            StructField("relative_humidity_2m", ArrayType(DoubleType()), True),
+            StructField("precipitation", ArrayType(DoubleType()), True),
+            StructField("wind_speed_10m", ArrayType(DoubleType()), True),
+            StructField("et0_fao_evapotranspiration", ArrayType(DoubleType()), True),
+            StructField("soil_moisture_0_to_7cm", ArrayType(DoubleType()), True),
+        ]),
+        True,
+    )
+])
+
+
+def get_hash_salt(explicit_salt: str | None = None) -> str:
+    """Lit HASH_SALT depuis l'environnement (.env) sans valeur par défaut."""
+    salt = explicit_salt if explicit_salt is not None else os.environ.get("HASH_SALT", "")
+    if not salt or not salt.strip():
+        raise RuntimeError(
+            "Variable d'environnement HASH_SALT absente ou vide : "
+            "définir HASH_SALT dans .env avant de lancer bronze -> silver."
+        )
+    return salt
+
+
+def _apply_bounds_validation(df: DataFrame, check_soil: bool = False) -> tuple[DataFrame, DataFrame]:
+    """Isole les lignes dont les valeurs physiques sont hors bornes."""
+    cond_temp = (F.col("temperature_c") < -10.0) | (F.col("temperature_c") > 65.0)
+    cond_hum = (
+        F.col("humidite_air_pct").isNotNull()
+        & ((F.col("humidite_air_pct") < 0.0) | (F.col("humidite_air_pct") > 100.0))
+    )
+    cond_pluie = F.col("precipitation_mm").isNotNull() & (F.col("precipitation_mm") < 0.0)
+    cond_vent = F.col("vent_kmh").isNotNull() & (F.col("vent_kmh") < 0.0)
+
+    motif = (
+        F.when(cond_temp, F.lit("temperature_c hors bornes [-10, 65]"))
+        .when(cond_hum, F.lit("humidite_air_pct hors bornes [0, 100]"))
+        .when(cond_pluie, F.lit("precipitation_mm négative"))
+        .when(cond_vent, F.lit("vent_kmh négatif"))
+    )
+    if check_soil and "humidite_sol_m3m3" in df.columns:
+        cond_sol = (
+            F.col("humidite_sol_m3m3").isNotNull()
+            & ((F.col("humidite_sol_m3m3") < 0.0) | (F.col("humidite_sol_m3m3") > 1.0))
+        )
+        motif = motif.when(cond_sol, F.lit("humidite_sol_m3m3 hors bornes [0, 1]"))
+
+    tagged = df.withColumn("motif_rejet", motif)
+    valid = tagged.filter(F.col("motif_rejet").isNull()).drop("motif_rejet")
+    rejected = tagged.filter(F.col("motif_rejet").isNotNull())
+    return valid, rejected
+
+
+def _to_quarantine(df: DataFrame, source_name: str) -> DataFrame:
+    """Formate les lignes rejetées pour la table `lakehouse.silver.quarantaine`."""
+    payload_cols = [c for c in df.columns if c != "motif_rejet"]
+    return df.select(
+        F.lit(source_name).alias("source"),
+        F.to_json(F.struct(*[F.col(c) for c in payload_cols])).alias("raw_payload"),
+        F.col("motif_rejet"),
+        F.current_timestamp().alias("rejected_at"),
+    )
+
+
+def decode_openmeteo_raw_json(df_bronze: DataFrame) -> DataFrame:
+    """Décode la colonne texte `raw_json` de `bronze.openmeteo_archive_raw`."""
+    return (
+        df_bronze.withColumn("parsed", F.from_json(F.col("raw_json"), OPENMETEO_RAW_SCHEMA))
+        .select(
+            F.col("localite_code"),
+            F.col("region"),
+            F.col("parsed.hourly").alias("hourly"),
+        )
+        .filter(F.col("hourly").isNotNull())
+    )
+
+
+def transform_openmeteo_hourly(df_raw: DataFrame) -> DataFrame:
+    """Déplie les tableaux horaires d'un JSON Open-Meteo (format A4)."""
+    zipped = df_raw.select(
+        F.col("localite_code"),
+        F.col("region"),
+        F.arrays_zip(
+            F.col("hourly.time").alias("time"),
+            F.col("hourly.temperature_2m").alias("temperature_2m"),
+            F.col("hourly.relative_humidity_2m").alias("relative_humidity_2m"),
+            F.col("hourly.precipitation").alias("precipitation"),
+            F.col("hourly.wind_speed_10m").alias("wind_speed_10m"),
+            F.col("hourly.et0_fao_evapotranspiration").alias("et0_fao_evapotranspiration"),
+            F.col("hourly.soil_moisture_0_to_7cm").alias("soil_moisture_0_to_7cm"),
+        ).alias("points"),
+    )
+    exploded = zipped.select(
+        F.col("localite_code"),
+        F.col("region"),
+        F.explode("points").alias("pt"),
+    )
+    return exploded.select(
+        F.lit("openmeteo_archive").alias("source"),
+        F.col("pt.time").alias("ts_event"),
+        F.col("region"),
+        F.col("localite_code"),
+        F.col("pt.temperature_2m").alias("temperature_c"),
+        F.col("pt.relative_humidity_2m").alias("humidite_air_pct"),
+        F.col("pt.precipitation").alias("precipitation_mm"),
+        F.col("pt.wind_speed_10m").alias("vent_kmh"),
+        F.col("pt.et0_fao_evapotranspiration").alias("evapotranspiration_mm"),
+        F.col("pt.soil_moisture_0_to_7cm").alias("humidite_sol_m3m3"),
+    )
+
+
+def clean_meteo_silver(df: DataFrame) -> tuple[DataFrame, DataFrame]:
+    """Nettoie, type, dédoublonne et filtre les mesures météo pour silver."""
+    typed = (
+        df.withColumn("ts_event", F.col("ts_event").cast(TimestampType()))
+        .withColumn("region", F.trim(F.col("region").cast("string")))
+        .withColumn("localite_code", F.trim(F.col("localite_code").cast("string")))
+        .withColumn("source", F.coalesce(F.col("source").cast("string"), F.lit("openmeteo_archive")))
+        .withColumn("temperature_c", F.col("temperature_c").cast(DoubleType()))
+        .withColumn("humidite_air_pct", F.col("humidite_air_pct").cast(DoubleType()))
+        .withColumn("precipitation_mm", F.coalesce(F.col("precipitation_mm").cast(DoubleType()), F.lit(0.0)))
+        .withColumn("vent_kmh", F.col("vent_kmh").cast(DoubleType()))
+        .withColumn(
+            "evapotranspiration_mm",
+            F.col("evapotranspiration_mm").cast(DoubleType())
+            if "evapotranspiration_mm" in df.columns
+            else F.lit(None).cast(DoubleType()),
+        )
+        .withColumn(
+            "humidite_sol_m3m3",
+            F.col("humidite_sol_m3m3").cast(DoubleType())
+            if "humidite_sol_m3m3" in df.columns
+            else F.lit(None).cast(DoubleType()),
+        )
+    )
+    for key_col in ["region", "localite_code"]:
+        typed = typed.withColumn(
+            key_col, F.when(F.col(key_col) == "", F.lit(None)).otherwise(F.col(key_col))
+        )
+
+    valid_req, rej_req = split_valid_rejected(typed, REQUIRED_METEO_COLS)
+    valid_bounds, rej_bounds = _apply_bounds_validation(valid_req, check_soil=True)
+
+    deduped = deduplicate(valid_bounds, ["localite_code", "ts_event", "source"])
+    silver = deduped.withColumn(
+        "mesure_id",
+        F.sha2(F.concat_ws("|", F.col("source"), F.col("localite_code"), F.col("ts_event").cast("string")), 256),
+    ).withColumn("processed_at", F.current_timestamp())
+
+    quarantine = _to_quarantine(rej_req, "meteo").unionByName(_to_quarantine(rej_bounds, "meteo"))
+    return silver, quarantine
+
+
+def clean_capteurs_silver(df: DataFrame, salt: str) -> tuple[DataFrame, DataFrame]:
+    """Nettoie les mesures capteurs, pseudonymise agriculteur_id (loi 2008-12) et isole les rejets."""
+    typed = (
+        df.withColumn("event_id", F.trim(F.col("event_id").cast("string")))
+        .withColumn("source", F.coalesce(F.col("source").cast("string"), F.lit("capteur_simule")))
+        .withColumn("ts_event", F.col("ts_event").cast(TimestampType()))
+        .withColumn("region", F.trim(F.col("region").cast("string")))
+        .withColumn("localite_code", F.trim(F.col("localite_code").cast("string")))
+        .withColumn("parcelle_id", F.trim(F.col("parcelle_id").cast("string")))
+        .withColumn("agriculteur_id", F.trim(F.col("agriculteur_id").cast("string")))
+        .withColumn("culture", F.coalesce(F.trim(F.col("culture").cast("string")), F.lit("inconnue")))
+        .withColumn("temperature_c", F.col("temperature_c").cast(DoubleType()))
+        .withColumn("humidite_air_pct", F.col("humidite_air_pct").cast(DoubleType()))
+        .withColumn("humidite_sol_m3m3", F.col("humidite_sol_m3m3").cast(DoubleType()))
+        .withColumn("precipitation_mm", F.coalesce(F.col("precipitation_mm").cast(DoubleType()), F.lit(0.0)))
+        .withColumn("vent_kmh", F.col("vent_kmh").cast(DoubleType()))
+    )
+    for key_col in ["event_id", "region", "localite_code", "parcelle_id", "agriculteur_id"]:
+        typed = typed.withColumn(
+            key_col, F.when(F.col(key_col) == "", F.lit(None)).otherwise(F.col(key_col))
+        )
+
+    valid_req, rej_req = split_valid_rejected(typed, REQUIRED_CAPTEUR_COLS)
+    valid_bounds, rej_bounds = _apply_bounds_validation(valid_req, check_soil=True)
+
+    deduped = deduplicate(valid_bounds, ["event_id"])
+    pseudo = pseudonymize(deduped, "agriculteur_id", salt).withColumn(
+        "processed_at", F.current_timestamp()
+    )
+
+    quarantine = _to_quarantine(rej_req, "capteur").unionByName(_to_quarantine(rej_bounds, "capteur"))
+    return pseudo, quarantine
+
+
+def load_openmeteo_hdfs_to_bronze(
+    spark: SparkSession,
+    hdfs_glob: str = "hdfs:///datalake/bronze/openmeteo_archive/annee=*/*.json",
+    localites_path: str = "hdfs:///datalake/ref/localites.csv",
+) -> None:
+    """Charge les fichiers JSON bruts depuis HDFS dans `lakehouse.bronze.openmeteo_archive_raw`."""
+    df_files = spark.read.text(hdfs_glob, wholetext=True).select(
+        F.input_file_name().alias("file_path"),
+        F.col("value").alias("raw_json"),
+    )
+    df_meta = (
+        df_files.withColumn("annee", F.regexp_extract(F.col("file_path"), r"annee=(\d{4})", 1).cast("int"))
+        .withColumn("localite_code", F.regexp_extract(F.col("file_path"), r"/([^/]+)\.json$", 1))
+        .withColumn("parsed_coords", F.from_json(F.col("raw_json"), "latitude DOUBLE, longitude DOUBLE"))
+        .withColumn("latitude", F.col("parsed_coords.latitude"))
+        .withColumn("longitude", F.col("parsed_coords.longitude"))
+        .drop("file_path", "parsed_coords")
+    )
+    df_loc = spark.read.option("header", "true").csv(localites_path).select(
+        F.col("code").alias("localite_code"), F.col("region")
+    )
+    df_bronze = df_meta.join(df_loc, on="localite_code", how="left").withColumn(
+        "ingested_at", F.current_timestamp()
+    )
+    df_bronze.createOrReplaceTempView("tmp_bronze_openmeteo")
+    spark.sql("""
+        MERGE INTO lakehouse.bronze.openmeteo_archive_raw AS t
+        USING tmp_bronze_openmeteo AS s
+        ON t.annee = s.annee AND t.localite_code = s.localite_code
+        WHEN MATCHED THEN UPDATE SET *
+        WHEN NOT MATCHED THEN INSERT *
+    """)
+
+
+def run_bronze_to_silver(
+    spark: SparkSession,
+    salt: str | None = None,
+    hdfs_glob: str = "hdfs:///datalake/bronze/openmeteo_archive/annee=*/*.json",
+    localites_path: str = "hdfs:///datalake/ref/localites.csv",
+    load_hdfs: bool = True,
+) -> None:
+    """Exécution cluster : charge HDFS -> bronze, puis MERGE idempotent vers silver + quarantaine."""
+    hash_salt = get_hash_salt(salt)
+
+    if load_hdfs:
+        load_openmeteo_hdfs_to_bronze(spark, hdfs_glob=hdfs_glob, localites_path=localites_path)
+
+    if spark.catalog.tableExists("lakehouse.bronze.openmeteo_archive_raw"):
+        df_bronze_meteo = spark.table("lakehouse.bronze.openmeteo_archive_raw")
+        df_decoded = decode_openmeteo_raw_json(df_bronze_meteo)
+        df_hourly = transform_openmeteo_hourly(df_decoded)
+        df_silver_m, df_q_m = clean_meteo_silver(df_hourly)
+
+        df_silver_m.createOrReplaceTempView("tmp_silver_meteo")
+        spark.sql("""
+            MERGE INTO lakehouse.silver.mesures_meteo AS t
+            USING tmp_silver_meteo AS s
+            ON t.mesure_id = s.mesure_id
+            WHEN MATCHED THEN UPDATE SET *
+            WHEN NOT MATCHED THEN INSERT *
+        """)
+        df_q_m.writeTo("lakehouse.silver.quarantaine").append()
+
+    if spark.catalog.tableExists("lakehouse.bronze.kafka_evenements_raw"):
+        df_kafka = spark.table("lakehouse.bronze.kafka_evenements_raw")
+        df_parsed = spark.read.json(df_kafka.select("raw_value").rdd.map(lambda r: r.raw_value))
+        if "type" in df_parsed.columns:
+            df_cap = df_parsed.filter(F.col("type") == "capteur")
+            df_silver_c, df_q_c = clean_capteurs_silver(df_cap, salt=hash_salt)
+
+            df_silver_c.createOrReplaceTempView("tmp_silver_capteurs")
+            spark.sql("""
+                MERGE INTO lakehouse.silver.mesures_capteurs AS t
+                USING tmp_silver_capteurs AS s
+                ON t.event_id = s.event_id
+                WHEN MATCHED THEN UPDATE SET *
+                WHEN NOT MATCHED THEN INSERT *
+            """)
+            df_q_c.writeTo("lakehouse.silver.quarantaine").append()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Job PySpark bronze -> silver")
+    parser.add_argument("--salt", default=None, help="Optionnel : surcharge HASH_SALT")
+    parser.add_argument("--skip-hdfs-load", action="store_true")
+    args = parser.parse_args()
+    spark_session = SparkSession.builder.appName("datapulse-bronze-to-silver").getOrCreate()
+    try:
+        run_bronze_to_silver(spark_session, salt=args.salt, load_hdfs=not args.skip_hdfs_load)
+    finally:
+        spark_session.stop()
